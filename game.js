@@ -5,6 +5,12 @@ const ctx = canvas.getContext('2d');
 const W = 800;
 const H = 600;
 
+const TRIPLE_DURATION = 5;     // s de disparo triple
+const TRIPLE_CHANCE   = 0.12;  // prob. de soltar el power-up al destruir un asteroide
+const TRIPLE_SPREAD   = 0.22;  // rad entre balas del abanico
+const PICKUP_TTL      = 8;     // s que el power-up permanece en pantalla
+const TRIPLE_FORCE_AT = 3;     // garantía: si no ha salido, sale al 3er asteroide destruido del nivel
+
 // ── Input ─────────────────────────────────────────────────────────────────────
 const keys = {};
 const justPressed = {};
@@ -165,6 +171,8 @@ class Ship {
     const NOSE = 21;
     const ox = this.x + Math.cos(this.angle) * NOSE;
     const oy = this.y + Math.sin(this.angle) * NOSE;
+    if (tripleTimer > 0)
+      return [-TRIPLE_SPREAD, 0, TRIPLE_SPREAD].map(d => new Bullet(ox, oy, this.angle + d));
     return [new Bullet(ox, oy, this.angle)];
   }
 
@@ -235,11 +243,48 @@ class Particle {
   }
 }
 
+// ── Power-up (disparo triple) ─────────────────────────────────────────────────
+class PowerUp {
+  constructor(x, y) {
+    this.x = x;
+    this.y = y;
+    const angle = rand(0, Math.PI * 2);
+    this.vx = Math.cos(angle) * 25;
+    this.vy = Math.sin(angle) * 25;
+    this.radius = 12;
+    this.ttl  = PICKUP_TTL;
+    this.dead = false;
+  }
+
+  update(dt) {
+    this.x = wrap(this.x + this.vx * dt, W);
+    this.y = wrap(this.y + this.vy * dt, H);
+    this.ttl -= dt;
+    if (this.ttl <= 0) this.dead = true;
+  }
+
+  draw() {
+    if (this.ttl < 2 && Math.floor(this.ttl * 8) % 2 === 0) return;  // parpadeo final
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth   = 1.5;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle    = '#fff';
+    ctx.font         = 'bold 14px monospace';
+    ctx.textAlign    = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('3', this.x, this.y + 1);
+    ctx.textBaseline = 'alphabetic';
+  }
+}
+
 // ── Estado del juego ──────────────────────────────────────────────────────────
 let ship, bullets, asteroids, particles;
 let score, lives, level;
 let state;      // 'playing' | 'dead' | 'gameover'
 let deadTimer;
+let powerups, tripleTimer, tripleSpawned, levelKills;  // tripleSpawned: 1 power-up por nivel
 
 function spawnAsteroids(count) {
   const SAFE_DIST = 130;
@@ -262,6 +307,10 @@ function initGame() {
   lives  = 3;
   level  = 1;
   state  = 'playing';
+  powerups     = [];
+  tripleTimer  = 0;
+  tripleSpawned = false;
+  levelKills    = 0;
   spawnAsteroids(4);
 }
 
@@ -269,6 +318,9 @@ function nextLevel() {
   level++;
   bullets   = [];
   particles = [];
+  powerups  = [];
+  tripleSpawned = false;
+  levelKills    = 0;
   ship.reset();
   spawnAsteroids(3 + level);
 }
@@ -280,6 +332,7 @@ function explode(x, y, count = 8) {
 function killShip() {
   explode(ship.x, ship.y, 14);
   ship.dead = true;
+  tripleTimer = 0;
   lives--;
   if (lives <= 0) {
     state = 'gameover';
@@ -320,6 +373,17 @@ function update(dt) {
   bullets   = bullets.filter(b => !b.dead);
   particles = particles.filter(p => !p.dead);
 
+  // Power-up: temporizador y recogida
+  powerups.forEach(p => p.update(dt));
+  tripleTimer = Math.max(0, tripleTimer - dt);
+  for (const p of powerups) {
+    if (dist(ship, p) < ship.radius + p.radius) {
+      tripleTimer = TRIPLE_DURATION;
+      p.dead = true;
+    }
+  }
+  powerups = powerups.filter(p => !p.dead);
+
   // Bala vs asteroide
   const newAsteroids = [];
   for (const b of bullets) {
@@ -329,6 +393,11 @@ function update(dt) {
         a.dead = true;
         score += POINTS[a.size];
         explode(a.x, a.y, a.size * 5);
+        levelKills++;
+        if (!tripleSpawned && (levelKills >= TRIPLE_FORCE_AT || Math.random() < TRIPLE_CHANCE)) {
+          powerups.push(new PowerUp(a.x, a.y));
+          tripleSpawned = true;
+        }
         newAsteroids.push(...a.split());
       }
     }
@@ -375,6 +444,9 @@ function drawHUD() {
   ctx.textAlign = 'left';
   ctx.fillText(`SCORE  ${score}`, 14, 26);
 
+  if (tripleTimer > 0)
+    ctx.fillText(`TRIPLE  ${Math.ceil(tripleTimer)}s`, 14, 46);
+
   ctx.textAlign = 'center';
   ctx.fillText(`NIVEL ${level}`, W / 2, 26);
 
@@ -398,6 +470,7 @@ function draw() {
   ctx.fillRect(0, 0, W, H);
 
   particles.forEach(p => p.draw());
+  powerups.forEach(p => p.draw());
   asteroids.forEach(a => a.draw());
   bullets.forEach(b => b.draw());
   ship.draw();
